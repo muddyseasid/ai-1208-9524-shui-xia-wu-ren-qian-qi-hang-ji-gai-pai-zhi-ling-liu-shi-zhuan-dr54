@@ -39,7 +39,12 @@ class OptimisticLockConflictError(ChartWalError):
 
 @dataclass(frozen=True)
 class NoDiveZonePolygon:
-    """Submarine cable corridor or benthic protected no-dive polygon."""
+    """Submarine cable corridor or benthic protected no-dive polygon.
+
+    Clearance can be declared in metres (``clearance_m``, latitude-aware metric
+    projection) and/or in raw degrees (``clearance_deg``). The guard rejects a
+    trajectory whenever either margin is violated.
+    """
 
     zone_id: str
     label: str
@@ -47,6 +52,7 @@ class NoDiveZonePolygon:
     min_depth_m: float = 0.0
     max_depth_m: float = 11000.0
     clearance_deg: float = 0.0
+    clearance_m: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -56,6 +62,7 @@ class NoDiveZonePolygon:
             "min_depth_m": self.min_depth_m,
             "max_depth_m": self.max_depth_m,
             "clearance_deg": self.clearance_deg,
+            "clearance_m": self.clearance_m,
         }
 
     @classmethod
@@ -71,12 +78,19 @@ class NoDiveZonePolygon:
             min_depth_m=float(payload.get("min_depth_m", 0.0)),
             max_depth_m=float(payload.get("max_depth_m", 11000.0)),
             clearance_deg=float(payload.get("clearance_deg", 0.0)),
+            clearance_m=float(payload.get("clearance_m", 0.0)),
         )
 
 
 @dataclass(frozen=True)
 class SeaChartRevision:
-    """Versioned bathymetric chart carrying no-dive polygons and pressure ceiling."""
+    """Versioned bathymetric chart carrying no-dive polygons and pressure ceiling.
+
+    ``horizontal_uncertainty_m`` states the chart's surveyed horizontal
+    accuracy. When the chart precision is too low relative to a protection
+    belt, the guard system-arbitrates by inflating every zone's metric
+    clearance with this uncertainty so a near-belt leg cannot clip a cable.
+    """
 
     version_id: str
     description: str
@@ -85,6 +99,7 @@ class SeaChartRevision:
     is_active: bool
     created_at: str
     checksum: str
+    horizontal_uncertainty_m: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +110,7 @@ class SeaChartRevision:
             "is_active": self.is_active,
             "created_at": self.created_at,
             "checksum": self.checksum,
+            "horizontal_uncertainty_m": self.horizontal_uncertainty_m,
         }
 
 

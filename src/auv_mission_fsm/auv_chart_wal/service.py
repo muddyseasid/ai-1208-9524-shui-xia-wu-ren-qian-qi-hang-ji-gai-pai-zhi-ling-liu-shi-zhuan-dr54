@@ -64,11 +64,13 @@ def _compute_chart_checksum(
     version_id: str,
     max_allowed_depth_m: float,
     zones: Sequence[NoDiveZonePolygon],
+    horizontal_uncertainty_m: float = 0.0,
 ) -> str:
     canonical = json.dumps(
         {
             "version_id": version_id,
             "max_allowed_depth_m": round(float(max_allowed_depth_m), 4),
+            "horizontal_uncertainty_m": round(float(horizontal_uncertainty_m), 4),
             "zones": [z.to_dict() for z in zones],
         },
         ensure_ascii=False,
@@ -213,12 +215,22 @@ class ChartWalRepository:
         max_allowed_depth_m: float,
         zones: Sequence[NoDiveZonePolygon],
         activate: bool = True,
+        horizontal_uncertainty_m: float = 0.0,
     ) -> SeaChartRevision:
         if max_allowed_depth_m <= 0.0:
             raise ValueError("max_allowed_depth_m must be positive")
+        if horizontal_uncertainty_m < 0.0:
+            raise ValueError("horizontal_uncertainty_m must be non-negative")
         zone_tuple = tuple(zones)
-        checksum = _compute_chart_checksum(version_id, max_allowed_depth_m, zone_tuple)
-        zones_json = json.dumps([z.to_dict() for z in zone_tuple], ensure_ascii=False)
+        uncertainty = float(horizontal_uncertainty_m)
+        checksum = _compute_chart_checksum(
+            version_id, max_allowed_depth_m, zone_tuple, uncertainty
+        )
+        chart_payload = {
+            "horizontal_uncertainty_m": uncertainty,
+            "zones": [z.to_dict() for z in zone_tuple],
+        }
+        zones_json = json.dumps(chart_payload, ensure_ascii=False)
         now = _utc_now()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -279,7 +291,15 @@ class ChartWalRepository:
         return self.get_chart(target_version_id)
 
     def _row_to_chart(self, row: sqlite3.Row) -> SeaChartRevision:
-        raw_zones = json.loads(str(row["zones_json"]))
+        raw_payload = json.loads(str(row["zones_json"]))
+        # Backward compatibility: rows created before chart-accuracy support
+        # stored a bare JSON array of zone objects rather than an envelope.
+        if isinstance(raw_payload, list):
+            raw_zones = raw_payload
+            uncertainty = 0.0
+        else:
+            raw_zones = raw_payload.get("zones", ())
+            uncertainty = float(raw_payload.get("horizontal_uncertainty_m", 0.0))
         zones = tuple(NoDiveZonePolygon.from_dict(item) for item in raw_zones)
         return SeaChartRevision(
             version_id=str(row["version_id"]),
@@ -289,6 +309,7 @@ class ChartWalRepository:
             is_active=bool(row["is_active"]),
             created_at=str(row["created_at"]),
             checksum=str(row["checksum"]),
+            horizontal_uncertainty_m=uncertainty,
         )
 
     def get_active_chart(self) -> SeaChartRevision:

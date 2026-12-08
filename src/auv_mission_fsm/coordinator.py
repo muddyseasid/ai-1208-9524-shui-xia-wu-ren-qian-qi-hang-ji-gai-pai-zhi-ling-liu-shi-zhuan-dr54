@@ -15,6 +15,7 @@ from auv_mission_fsm.acoustic_link_intake import (
     AcousticLinkIntakeService,
     IntakeLimits,
     SessionIntakeStats,
+    SessionNotFoundError,
 )
 from auv_mission_fsm.auv_chart_wal import (
     ChartWalRepository,
@@ -32,6 +33,7 @@ from auv_mission_fsm.helm_commit_policy import (
     DecisionAction,
     HelmArbitrationPolicyConfig,
     HelmCommitPolicyService,
+    build_receipt_from_decision,
 )
 from auv_mission_fsm.no_dive_zone_guard import (
     HullSafetyProfile,
@@ -117,6 +119,27 @@ def _strip_volatile_fields(event: dict[str, Any]) -> dict[str, Any]:
         v = event["verdict"]
         out["approved"] = v.get("approved")
         out["violation_codes"] = [item.get("code") for item in v.get("violations", ())]
+        out["chart_accuracy_policy"] = v.get("chart_accuracy_policy")
+        out["chart_horizontal_uncertainty_m"] = v.get("chart_horizontal_uncertainty_m")
+        out["leg_adjudications"] = [
+            {
+                "leg_index": leg.get("leg_index"),
+                "approved": leg.get("approved"),
+                "phase": leg.get("phase"),
+                "start_lat": leg.get("start_lat"),
+                "start_lon": leg.get("start_lon"),
+                "start_depth_m": leg.get("start_depth_m"),
+                "end_lat": leg.get("end_lat"),
+                "end_lon": leg.get("end_lon"),
+                "end_depth_m": leg.get("end_depth_m"),
+                "leg_distance_m": leg.get("leg_distance_m"),
+                "min_clearance_m": leg.get("min_clearance_m"),
+                "applied_chart_uncertainty_m": leg.get("applied_chart_uncertainty_m"),
+                "violation_codes": leg.get("violation_codes"),
+                "violation_zone_ids": leg.get("violation_zone_ids"),
+            }
+            for leg in v.get("leg_adjudications", ())
+        ]
     return out
 
 
@@ -262,6 +285,7 @@ class MissionPipelineCoordinator:
         description: str,
         max_allowed_depth_m: float,
         zones: Sequence[NoDiveZonePolygon],
+        horizontal_uncertainty_m: float = 0.0,
     ) -> dict[str, Any]:
         with self._lock:
             chart = self._chart_repo.publish_chart_version(
@@ -270,6 +294,7 @@ class MissionPipelineCoordinator:
                 max_allowed_depth_m=max_allowed_depth_m,
                 zones=zones,
                 activate=True,
+                horizontal_uncertainty_m=horizontal_uncertainty_m,
             )
             isolated = self._isolate_stale_pipelines(chart)
             return {
@@ -312,6 +337,18 @@ class MissionPipelineCoordinator:
     def get_session_history(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._require_pipeline(session_id).history)
+
+    def get_frame_receipts(self, session_id: str) -> list[dict[str, Any]]:
+        """Return deterministic reassignment receipts (leg verdicts + WAL result)."""
+        with self._lock:
+            pipe = self._pipelines.get(session_id)
+            if pipe is None:
+                raise SessionNotFoundError(f"mission pipeline not found: {session_id}")
+            return [
+                dict(event["frame_receipt"])
+                for event in pipe.history
+                if event.get("frame_receipt") is not None
+            ]
 
     def _isolate_stale_pipelines(self, active_chart: SeaChartRevision) -> list[dict[str, Any]]:
         invalidated = self._intake.invalidate_superseded_sessions(active_chart.version_id)
@@ -370,7 +407,7 @@ class MissionPipelineCoordinator:
                         pipe.fsm.sync_committed_phase(ev.frame.final_phase)
                     elif decision.action is DecisionAction.QUARANTINED:
                         pipe.frames_quarantined += 1
-                    payload = {"kind": "decision", **decision.to_dict()}
+                    payload = self._build_frame_event(decision)
                     pipe.history.append(payload)
                     events.append(payload)
                 elif ev.kind is FsmEventKind.FRAME_FAULT and ev.fault is not None:
@@ -380,6 +417,86 @@ class MissionPipelineCoordinator:
                     pipe.history.append(payload)
                     events.append(payload)
         return events
+
+    def _build_frame_event(self, decision: Any) -> dict[str, Any]:
+        """Render a frame decision and its reconciliation receipt once.
+
+        The per-leg geometry dictionaries are the dominant per-frame allocation;
+        they are built a single time and shared by reference between the nested
+        ``verdict`` view and the ``frame_receipt`` view, keeping the bounded
+        session history free of duplicate deep copies.
+        """
+        receipt = build_receipt_from_decision(decision)
+        receipt_dict = receipt.to_dict()
+        leg_views = receipt_dict["leg_adjudications"]
+        violation_views = [v.to_dict() for v in receipt.violations]
+        verdict = decision.verdict
+        if verdict is not None:
+            verdict_view = {
+                "approved": verdict.approved,
+                "chart_version": verdict.chart_version,
+                "chart_checksum": verdict.chart_checksum,
+                "checked_legs": verdict.checked_legs,
+                "effective_depth_ceiling_m": verdict.effective_depth_ceiling_m,
+                "chart_horizontal_uncertainty_m": verdict.chart_horizontal_uncertainty_m,
+                "chart_accuracy_policy": verdict.chart_accuracy_policy,
+                # Shared list instances: no second per-leg/per-violation render.
+                "violations": violation_views,
+                "leg_adjudications": leg_views,
+            }
+        else:
+            verdict_view = None
+
+        event: dict[str, Any] = {
+            "kind": "decision",
+            "action": decision.action.value,
+            "session_id": decision.session_id,
+            "auv_id": decision.auv_id,
+            "chart_version": decision.chart_version,
+            "frame_seq": decision.frame_seq,
+            "detail": decision.detail,
+            "idempotency_key": decision.idempotency_key,
+        }
+        if decision.sonar is not None:
+            event["sonar"] = decision.sonar.to_dict()
+        if decision.commit_outcome is not None:
+            event["commit_outcome"] = decision.commit_outcome.to_dict()
+        if verdict_view is not None:
+            event["verdict"] = verdict_view
+        if decision.quarantine_ticket is not None:
+            event["quarantine_ticket"] = decision.quarantine_ticket.to_dict()
+
+        # Compact reconciliation view retained in bounded history. Scalars that
+        # already exist on the enclosing event are referenced rather than
+        # re-copied; the leg list is the single rendered geometry structure.
+        compact_receipt = {
+            "frame_seq": event["frame_seq"],
+            "idempotency_key": decision.idempotency_key,
+            "chart_version": event["chart_version"],
+            "chart_checksum": verdict.chart_checksum if verdict is not None else "",
+            "chart_accuracy_policy": (
+                verdict.chart_accuracy_policy if verdict is not None else "chart_accurate"
+            ),
+            "chart_horizontal_uncertainty_m": (
+                verdict.chart_horizontal_uncertainty_m if verdict is not None else 0.0
+            ),
+            "status": receipt.status.value,
+            "action": event["action"],
+            "checked_legs": receipt.checked_legs,
+            "approved_legs": receipt.approved_legs,
+            "rejected_legs": receipt.rejected_legs,
+            "leg_adjudications": leg_views,
+            "violation_codes": list(receipt.violation_codes),
+            "fault_code": receipt.fault_code,
+            "commit_status": receipt.commit_status,
+            "waypoint_count": receipt.waypoint_count,
+            "new_lock_version": receipt.new_lock_version,
+            "watermark_state": dict(receipt.watermark_state),
+            "session_id": decision.session_id,
+            "auv_id": decision.auv_id,
+        }
+        event["frame_receipt"] = compact_receipt
+        return event
 
     def _persist_checkpoint(self, pipe: _SessionPipeline, *, status: str) -> None:
         snap = pipe.stitcher.snapshot()

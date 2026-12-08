@@ -31,6 +31,7 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/sessions/{session_id}/chunks", "summary": "Ingest a raw acoustic chunk and return incremental events"},
     {"method": "POST", "path": "/api/v1/sessions/{session_id}/finish", "summary": "Flush EOF, quarantine incomplete frames, and close session"},
     {"method": "POST", "path": "/api/v1/sessions/{session_id}/rebind", "summary": "Rebind a chart-stale session to the active sea chart"},
+    {"method": "GET", "path": "/api/v1/sessions/{session_id}/receipts", "summary": "Reconcile per-leg verdicts with atomic WAL persistence receipts"},
     {"method": "GET", "path": "/api/v1/vehicles/{auv_id}/waypoints", "summary": "Query committed waypoints and watermark for an AUV"},
     {"method": "GET", "path": "/api/v1/quarantine", "summary": "Query quarantined acoustic frames and fault breakdown"},
 ]
@@ -136,6 +137,24 @@ class AuvMissionRequestHandler(BaseHTTPRequestHandler):
                 return
 
             parts = [seg for seg in path.split("/") if seg]
+            if (
+                len(parts) == 5
+                and parts[:3] == ["api", "v1", "sessions"]
+                and parts[4] == "receipts"
+            ):
+                session_id = parts[3]
+                receipts = coord.get_frame_receipts(session_id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "session_id": session_id,
+                        "count": len(receipts),
+                        "receipts": receipts,
+                    },
+                )
+                return
+
             if len(parts) == 5 and parts[:3] == ["api", "v1", "vehicles"] and parts[4] == "waypoints":
                 auv_id = parts[3]
                 wm = coord.chart_repo.get_vehicle_watermark(auv_id)
@@ -152,6 +171,10 @@ class AuvMissionRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"route not found: {path}"})
+        except (SessionNotFoundError, ChartNotFoundError) as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+        except (KeyError, ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
 
@@ -167,11 +190,13 @@ class AuvMissionRequestHandler(BaseHTTPRequestHandler):
                 description = str(body.get("description", version_id))
                 max_depth = float(body["max_allowed_depth_m"])
                 zones = [NoDiveZonePolygon.from_dict(z) for z in body.get("zones", ())]
+                uncertainty = float(body.get("horizontal_uncertainty_m", 0.0))
                 result = coord.publish_chart_and_isolate(
                     version_id=version_id,
                     description=description,
                     max_allowed_depth_m=max_depth,
                     zones=zones,
+                    horizontal_uncertainty_m=uncertainty,
                 )
                 self._send_json(HTTPStatus.CREATED, {"ok": True, **result})
                 return

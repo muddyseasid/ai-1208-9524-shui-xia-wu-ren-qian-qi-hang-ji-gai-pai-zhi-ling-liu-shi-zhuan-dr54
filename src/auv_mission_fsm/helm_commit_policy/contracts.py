@@ -46,6 +46,7 @@ class HelmDecision:
     commit_outcome: CommitOutcome | None = None
     verdict: ZoneGuardVerdict | None = None
     quarantine_ticket: QuarantinedFrameTicket | None = None
+    idempotency_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -55,6 +56,7 @@ class HelmDecision:
             "chart_version": self.chart_version,
             "frame_seq": self.frame_seq,
             "detail": self.detail,
+            "idempotency_key": self.idempotency_key,
         }
         if self.sonar is not None:
             payload["sonar"] = self.sonar.to_dict()

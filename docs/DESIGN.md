@@ -36,8 +36,8 @@ utf8_seafloor_stitch         (基础解码层：逐字节 UTF-8/BOM/GB18030 状�
    - `utf8_seafloor_stitch` 将分块字节流解码为 `CharByteSpan` 序列，每个字符附带全局 `[char_index, byte_start, byte_end)`。
    - `waypoint_token_lexer` 按单字符推进，不向前偷看后续分块，输出带精确字符与字节起止偏移的 `WaypointLexToken`。
    - `dive_mission_fsm` 维护两层状态：已提交的潜器阶段 `committed_phase` 与当前帧内推演阶段 `speculative_phase`。帧未最终提交前绝不改写 `committed_phase`。
-   - `no_dive_zone_guard` 依据激活海图与潜器上次提交水位，同时检验目标航点落入禁潜区/安全缓冲带、跨段航线穿越光缆走廊、以及耐压极限深度。
-   - `helm_commit_policy` 调用 `auv_chart_wal.commit_waypoint_batch` 在单个 `BEGIN IMMEDIATE` SQLite 事务内校验激活海图版本、幂等键去重与 `WHERE auv_id = ? AND lock_version = ?` 乐观锁更新。
+   - `no_dive_zone_guard` 依据激活海图与潜器上次提交水位，同时检验目标航点落入禁潜区/安全缓冲带、跨段航线穿越光缆走廊、以及耐压极限深度。几何判定在纬度感知的等距圆柱米制投影中运行：航段作为三维线段，仅在足迹穿越点的插值深度落入区域深度带时才判穿越，浅航越过深埋光缆不误拦、斜穿/擦碰保护带拒收；海图 `horizontal_uncertainty_m` 达到低精度阈值时由系统自动叠加净距缓冲。
+   - `helm_commit_policy` 调用 `auv_chart_wal.commit_waypoint_batch` 在单个 `BEGIN IMMEDIATE` SQLite 事务内校验激活海图版本、幂等键去重与 `WHERE auv_id = ? AND lock_version = ?` 乐观锁更新；`helm_commit_policy.receipts` 把逐航段几何裁决与原子入库结果配对成无时间戳的确定性 `FrameReassignmentReceipt`，供水声链路回执核对与切分等价校验。
 3. **海图升版与回滚隔离**：
    - 调用 `publish_chart_and_isolate` 或 `rollback_chart_and_isolate` 后，WAL 事务切换激活版本。
    - `acoustic_link_intake` 扫描并标记旧版本会话为 `CHART_STALE` 且丢弃其未读缓冲字节。
