@@ -1,0 +1,12 @@
+{
+  "max_buffer_bytes": 65536,
+  "max_active_sessions": 64,
+  "max_single_chunk_bytes": 32768,
+  "max_nesting_depth": 8,
+  "max_token_chars": 2048,
+  "max_waypoints_per_frame": 24,
+  "default_hull_depth_m": 4200.0,
+  "default_max_speed_kn": 6.0,
+  "allow_early_sonar_emit": true,
+  "default_http_port": 8000
+}

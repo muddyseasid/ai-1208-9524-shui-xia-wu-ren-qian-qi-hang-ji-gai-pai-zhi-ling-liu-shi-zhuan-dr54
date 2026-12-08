@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auv-mission-fsm"
+version = "1.0.0"
+description = "Streaming acoustic trajectory reassignment FSM and submarine no-dive zone guard for deep-sea AUVs"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+auv-mission-fsm = "auv_mission_fsm.cli:main"
